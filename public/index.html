@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>RackWatch · data centre rack monitor</title>
+    <meta
+      name="description"
+      content="RackWatch shows rack inlet temperature and humidity against ASHRAE limits. A small app built to show a full CI/CD pipeline."
+    />
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <header>
+      <div>
+        <h1>RackWatch</h1>
+        <p class="sub">Rack inlet temperature and humidity, checked against ASHRAE A1 limits</p>
+      </div>
+      <div class="meta">
+        <span id="mode" class="pill">connecting…</span>
+        <span id="version" class="pill muted"></span>
+      </div>
+    </header>
+
+    <main>
+      <section class="summary" aria-label="Summary">
+        <div class="stat"><span class="label">Racks</span><span id="sRacks" class="value">0</span></div>
+        <div class="stat ok"><span class="label">Healthy</span><span id="sOk" class="value">0</span></div>
+        <div class="stat warning"><span class="label">Warning</span><span id="sWarn" class="value">0</span></div>
+        <div class="stat critical"><span class="label">Critical</span><span id="sCrit" class="value">0</span></div>
+      </section>
+
+      <section aria-labelledby="hallTitle">
+        <h2 id="hallTitle">Hall A</h2>
+        <div id="hall" class="hall" role="list"></div>
+        <p class="legend">
+          <span class="dot ok"></span> 18–27 °C recommended <span class="dot warning"></span> outside recommended
+          <span class="dot critical"></span> outside 15–32 °C allowable
+        </p>
+      </section>
+
+      <section aria-labelledby="alarmTitle">
+        <h2 id="alarmTitle">Active alarms</h2>
+        <table>
+          <thead>
+            <tr>
+              <th>Rack</th>
+              <th>Severity</th>
+              <th>Alarm</th>
+              <th>Time</th>
+            </tr>
+          </thead>
+          <tbody id="alarms">
+            <tr>
+              <td colspan="4" class="muted">No alarms</td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
+    </main>
+
+    <footer>
+      Built to show a CI/CD pipeline: lint, tests, Docker image, security scans, Kubernetes deploys and releases.
+      <a href="https://github.com/tansinhabib26/cicd-pipeline-showcase">Source on GitHub</a>
+    </footer>
+
+    <script type="module" src="app.js"></script>
+  </body>
+</html>
