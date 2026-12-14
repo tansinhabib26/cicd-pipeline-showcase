@@ -1,0 +1,411 @@
+# The main CI/CD pipeline.
+#
+#   pull request / any branch:  quality ─┬─> build image ─> scan + e2e
+#                                 tests ──┤
+#                                 helm  ──┘
+#   main only:  ... ─> release (semver tag + notes) ─> publish to GHCR
+#                  ─> staging (kind + Helm + smoke) ─> [manual approval]
+#                  ─> production (promote image) ─> GitHub Pages demo
+#
+# Third-party actions are pinned to a commit SHA; Dependabot keeps them fresh.
+name: pipeline
+
+on:
+  push:
+    branches: ['**']
+    tags-ignore: ['**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # One run per branch. On main, never cancel a run that may be deploying.
+  group: pipeline-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  NODE_VERSION: '22'
+  IMAGE: ghcr.io/${{ github.repository_owner }}/rackwatch
+  IS_MAIN: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+
+jobs:
+  quality:
+    name: Lint, format, types
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run format:check
+      - run: npm run typecheck
+
+  secrets:
+    name: Secret scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2.3.9
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_ENABLE_COMMENTS: false
+
+  test:
+    name: Tests (Node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['22', '24']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci
+      - name: Unit and API tests with coverage gate
+        run: npm run test:coverage
+      - name: Coverage summary
+        if: always() && matrix.node == '22'
+        run: |
+          node -e '
+            const t = require("./reports/coverage/coverage-summary.json").total;
+            const row = (k) => `| ${k} | ${t[k].pct}% | ${t[k].covered}/${t[k].total} |`;
+            console.log(["### Test coverage", "| Metric | % | Covered |", "|---|---|---|", ...["lines","statements","functions","branches"].map(row)].join("\n"));
+          ' >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && matrix.node == '22'
+        with:
+          name: test-reports
+          path: reports/
+          retention-days: 14
+
+  helm:
+    name: Helm chart and manifests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+      - name: Install kubeconform
+        run: |
+          curl -sSL https://github.com/yannh/kubeconform/releases/download/v0.8.0/kubeconform-linux-amd64.tar.gz | tar xz kubeconform
+          sudo mv kubeconform /usr/local/bin/
+      - name: Lint and validate every environment
+        run: |
+          for env in staging production; do
+            helm lint deploy/helm/rackwatch -f deploy/helm/rackwatch/values-$env.yaml --strict
+            helm template rackwatch deploy/helm/rackwatch -f deploy/helm/rackwatch/values-$env.yaml \
+              | kubeconform -strict -summary -kubernetes-version 1.33.0
+          done
+
+  build:
+    name: Build image, scan, e2e
+    needs: [quality, test, helm]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      security-events: write # upload the vulnerability report to the Security tab
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          load: true
+          tags: rackwatch:ci
+          build-args: |
+            APP_VERSION=ci-${{ github.sha }}
+            GIT_SHA=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Scan image for vulnerabilities (Grype)
+        id: scan
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
+        with:
+          image: rackwatch:ci
+          fail-build: true
+          severity-cutoff: high
+          only-fixed: true
+          output-format: sarif
+      - name: Upload scan to the Security tab
+        if: always() && steps.scan.outputs.sarif != '' && github.event_name != 'pull_request'
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          sarif_file: ${{ steps.scan.outputs.sarif }}
+          category: container-image
+      - name: Start the container
+        run: |
+          docker run -d --name rackwatch -p 8080:8080 --read-only --cap-drop ALL rackwatch:ci
+          for i in $(seq 1 30); do curl -fsS localhost:8080/readyz && break; sleep 1; done
+          echo "### Image" >> "$GITHUB_STEP_SUMMARY"
+          docker image ls rackwatch:ci --format '| size | {{.Size}} |' | sed '1i| | |\n|---|---|' >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - name: End-to-end tests against the container
+        run: npm run test:e2e
+        env:
+          BASE_URL: http://localhost:8080
+      - name: Graceful shutdown check
+        run: |
+          docker stop -t 15 rackwatch
+          test "$(docker inspect rackwatch --format '{{.State.ExitCode}}')" = 0
+          docker logs rackwatch | tail -3
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: e2e-report
+          path: |
+            playwright-report/
+            test-results/
+          retention-days: 14
+
+  preview:
+    # A PR "preview": the static demo built from the PR, plus a comment with links.
+    name: PR preview
+    if: github.event_name == 'pull_request'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci && npm run build && npm run pages
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: site
+        with:
+          name: preview-site
+          path: _site/
+          retention-days: 7
+      - name: Comment on the PR
+        if: github.event.pull_request.head.repo.full_name == github.repository
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          SITE_URL: ${{ steps.site.outputs.artifact-url }}
+        with:
+          script: |
+            const run = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            const marker = '<!-- rackwatch-preview -->';
+            const body = [
+              marker,
+              '### RackWatch preview',
+              `All checks up to the image build, vulnerability scan and e2e tests passed for ${context.sha.slice(0, 7)}.`,
+              '',
+              `- Demo site for this PR: [download](${process.env.SITE_URL}), unzip and open \`index.html?demo\``,
+              `- Test reports, coverage and e2e screenshots: [pipeline run](${run})`,
+            ].join('\n');
+            const { data: comments } = await github.rest.issues.listComments({ ...context.repo, issue_number: context.issue.number });
+            const old = comments.find((c) => c.body?.includes(marker));
+            if (old) await github.rest.issues.updateComment({ ...context.repo, comment_id: old.id, body });
+            else await github.rest.issues.createComment({ ...context.repo, issue_number: context.issue.number, body });
+
+  release:
+    name: Release (semantic version)
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: [build, secrets]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # create the tag and GitHub Release
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: semantic-release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: npx --yes -p semantic-release@26 -p conventional-changelog-conventionalcommits@10 semantic-release
+      - name: Version of this commit
+        id: version
+        run: |
+          v=$(git tag --points-at HEAD --list 'v*' | sort -V | tail -1)
+          echo "version=${v#v}" >> "$GITHUB_OUTPUT"
+          echo "### Release" >> "$GITHUB_STEP_SUMMARY"
+          echo "${v:-No release: no feat/fix commits since the last tag}" >> "$GITHUB_STEP_SUMMARY"
+
+  publish:
+    name: Publish image to GHCR
+    needs: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+      id-token: write # signed build provenance
+      attestations: write
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=sha,format=long
+            type=raw,value=main
+            type=semver,pattern={{version}},value=${{ needs.release.outputs.version }},enable=${{ needs.release.outputs.version != '' }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ needs.release.outputs.version }},enable=${{ needs.release.outputs.version != '' }}
+      - id: push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          push: true
+          platforms: linux/amd64,linux/arm64
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            APP_VERSION=${{ needs.release.outputs.version || github.sha }}
+            GIT_SHA=${{ github.sha }}
+          sbom: true
+          provenance: mode=max
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+
+  staging:
+    name: Deploy to staging (kind + Helm)
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: staging
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+        with:
+          cluster_name: staging
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Load the published image into the cluster
+        run: |
+          docker pull "$IMAGE@${{ needs.publish.outputs.digest }}"
+          docker tag "$IMAGE@${{ needs.publish.outputs.digest }}" "$IMAGE:sha-${{ github.sha }}"
+          kind load docker-image "$IMAGE:sha-${{ github.sha }}" --name staging
+      - name: Helm upgrade (waits for a healthy rollout)
+        run: |
+          helm upgrade --install rackwatch deploy/helm/rackwatch \
+            -f deploy/helm/rackwatch/values-staging.yaml \
+            --set image.tag=sha-${{ github.sha }} \
+            --namespace staging --create-namespace \
+            --wait --timeout 3m --atomic
+      - name: helm test (in-cluster smoke test)
+        run: helm test rackwatch --namespace staging --logs
+      - name: Smoke test through the service
+        run: |
+          kubectl -n staging port-forward svc/rackwatch 8080:80 >/dev/null 2>&1 &
+          sleep 3
+          curl -fsS localhost:8080/healthz
+          curl -fsS -X POST localhost:8080/api/readings -H 'content-type: application/json' -d '{"rackId":"A01","tempC":34,"humidity":30}'
+          curl -fsS localhost:8080/metrics | grep 'rackwatch_active_alarms{severity="critical"} 1'
+      - name: Rollout summary
+        if: always()
+        run: |
+          {
+            echo "### Staging"
+            echo '```'
+            kubectl -n staging get deploy,pods,svc -o wide
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  production:
+    name: Promote to production
+    needs: [release, publish, staging]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      # Add yourself as a required reviewer on this environment to get a
+      # manual approval gate (Settings > Environments > production).
+      name: production
+      url: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Promote the exact tested image (no rebuild)
+        run: |
+          docker buildx imagetools create \
+            --tag "$IMAGE:stable" \
+            "$IMAGE@${{ needs.publish.outputs.digest }}"
+          {
+            echo "### Production"
+            echo "Promoted \`$IMAGE@${{ needs.publish.outputs.digest }}\` to \`stable\`."
+            echo "Version: ${{ needs.release.outputs.version || 'unreleased commit' }}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  pages:
+    name: Deploy demo to GitHub Pages
+    needs: production
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci && npm run build && npm run pages
+      - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: _site
+      - id: deploy
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
