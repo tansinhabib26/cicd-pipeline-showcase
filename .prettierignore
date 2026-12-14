@@ -1,0 +1,9 @@
+dist
+reports
+_site
+coverage
+playwright-report
+test-results
+package-lock.json
+deploy/helm/rackwatch/templates
+CHANGELOG.md
