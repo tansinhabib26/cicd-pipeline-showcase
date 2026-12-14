@@ -1,0 +1,36 @@
+# Default values. Environment-specific overrides live in values-staging.yaml
+# and values-production.yaml next to this file.
+replicaCount: 2
+
+image:
+  repository: ghcr.io/tansinhabib26/rackwatch
+  tag: '' # defaults to the chart appVersion; CI sets it to the commit SHA
+  pullPolicy: IfNotPresent
+
+environment: default
+
+service:
+  type: ClusterIP
+  port: 80
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    cpu: 250m
+    memory: 128Mi
+
+autoscaling:
+  enabled: false
+  minReplicas: 2
+  maxReplicas: 5
+  targetCPUUtilizationPercentage: 70
+
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 1
+
+ingress:
+  enabled: false
+  host: rackwatch.local

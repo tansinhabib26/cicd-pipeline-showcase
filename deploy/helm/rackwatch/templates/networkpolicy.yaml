@@ -1,0 +1,15 @@
+# Only HTTP into the pods; nothing else is exposed.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "rackwatch.fullname" . }}
+  labels:
+    {{- include "rackwatch.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "rackwatch.selectorLabels" . | nindent 6 }}
+  policyTypes: ['Ingress']
+  ingress:
+    - ports:
+        - port: 8080

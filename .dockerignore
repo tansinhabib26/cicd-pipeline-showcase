@@ -1,0 +1,13 @@
+node_modules
+dist
+reports
+_site
+coverage
+playwright-report
+test-results
+.git
+.github
+deploy
+e2e
+test
+*.md

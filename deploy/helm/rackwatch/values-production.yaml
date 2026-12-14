@@ -1,0 +1,4 @@
+environment: production
+replicaCount: 3
+autoscaling:
+  enabled: true
