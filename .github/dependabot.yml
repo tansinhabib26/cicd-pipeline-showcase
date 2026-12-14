@@ -1,3 +1,4 @@
+# Weekly, grouped updates so there are few PRs.
 version: 2
 updates:
   - package-ecosystem: npm
@@ -5,9 +6,15 @@ updates:
     schedule:
       interval: weekly
     groups:
-      dev-dependencies:
-        dependency-type: development
+      npm-minor-and-patch:
         update-types: [minor, patch]
+    ignore:
+      # typescript-eslint supports TypeScript < 6.1; move to 7 when it does.
+      - dependency-name: typescript
+        update-types: ['version-update:semver-major']
+      # Keep @types/node on the runtime's major (Node 26 LTS).
+      - dependency-name: '@types/node'
+        update-types: ['version-update:semver-major']
     commit-message:
       prefix: fix
       prefix-development: chore
@@ -24,5 +31,9 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    ignore:
+      # Stay on LTS lines: odd Node majors are short-lived "Current" releases.
+      - dependency-name: node
+        versions: ['27', '29', '31']
     commit-message:
       prefix: fix

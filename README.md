@@ -49,7 +49,7 @@ flowchart LR
   R --> G --> ST --> A --> PR0 --> GP
 ```
 
-CodeQL (`security-extended`, TypeScript and the workflow files) runs alongside on every push, every PR and weekly. Dependabot opens grouped weekly updates for npm packages, GitHub Actions and the Docker base image.
+CodeQL (`security-extended`, TypeScript and the workflow files) runs alongside on every push, every PR and weekly. Dependabot opens grouped weekly updates for npm packages, GitHub Actions and the Docker base image, kept on Node LTS lines.
 
 | Stage                  | Tooling                                                                         | Fails the build when                                                        |
 | ---------------------- | ------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
