@@ -19,11 +19,11 @@ services:
       retries: 3
 
   simulator:
-    image: node:22-alpine
+    image: node:26-alpine
     working_dir: /app
     volumes:
       - ./scripts/simulate.ts:/app/simulate.ts:ro
-    command: ['node', '--experimental-strip-types', 'simulate.ts', 'http://rackwatch:8080', '600']
+    command: ['node', 'simulate.ts', 'http://rackwatch:8080', '600']
     depends_on:
       rackwatch:
         condition: service_healthy

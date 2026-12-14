@@ -20,7 +20,7 @@ The app, **RackWatch**, is a data centre rack monitor: sensors post inlet temper
 flowchart LR
   subgraph CI["Every push and pull request"]
     Q[Lint · format · types]
-    T[Unit + API tests<br/>Node 22 & 24<br/>coverage gate]
+    T[Unit + API tests<br/>Node 24 & 26<br/>coverage gate]
     H[Helm lint +<br/>kubeconform]
     S[Gitleaks<br/>secret scan]
     B[Docker build<br/>multi-stage]
@@ -51,18 +51,18 @@ flowchart LR
 
 CodeQL (`security-extended`, TypeScript and the workflow files) runs alongside on every push, every PR and weekly. Dependabot opens grouped weekly updates for npm packages, GitHub Actions and the Docker base image.
 
-| Stage                  | Tooling                                            | Fails the build when                                                        |
-| ---------------------- | -------------------------------------------------- | --------------------------------------------------------------------------- |
-| Quality                | ESLint, Prettier, `tsc --noEmit`                   | lint error, unformatted file, type error                                    |
-| Tests                  | Vitest + Supertest, V8 coverage                    | a test fails, or coverage drops below 90% lines / 85% branches              |
-| Infrastructure as Code | Helm, kubeconform                                  | the chart or rendered manifests are invalid for Kubernetes 1.33             |
-| Secrets                | Gitleaks over the full history                     | a credential is committed                                                   |
-| Container              | Docker Buildx, multi-stage, non-root, read-only FS | the image doesn't build                                                     |
-| Vulnerabilities        | Grype, results in the Security tab                 | a fixable High or Critical CVE is in the image                              |
-| End to end             | Playwright against the real container              | the dashboard or API misbehaves, or the container doesn't shut down cleanly |
-| Release                | semantic-release, Conventional Commits             | (decides the version: `fix` → patch, `feat` → minor, `!` → major)           |
-| Staging                | kind, `helm upgrade --atomic`, `helm test`         | the rollout isn't healthy in 3 minutes (and it rolls back)                  |
-| Production             | GitHub Environments                                | a reviewer hasn't approved                                                  |
+| Stage                  | Tooling                                                                         | Fails the build when                                                        |
+| ---------------------- | ------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| Quality                | ESLint, Prettier, `tsc --noEmit`                                                | lint error, unformatted file, type error                                    |
+| Tests                  | Vitest + Supertest, V8 coverage                                                 | a test fails, or coverage drops below 90% lines / 85% branches              |
+| Infrastructure as Code | Helm, kubeconform                                                               | the chart or rendered manifests are invalid for Kubernetes 1.33             |
+| Secrets                | Gitleaks over the full history                                                  | a credential is committed                                                   |
+| Container              | Docker Buildx, multi-stage, non-root, read-only FS, no npm in the runtime image | the image doesn't build                                                     |
+| Vulnerabilities        | Grype, results in the Security tab                                              | a fixable High or Critical CVE is in the image                              |
+| End to end             | Playwright against the real container                                           | the dashboard or API misbehaves, or the container doesn't shut down cleanly |
+| Release                | semantic-release, Conventional Commits                                          | (decides the version: `fix` → patch, `feat` → minor, `!` → major)           |
+| Staging                | kind, `helm upgrade --atomic`, `helm test`                                      | the rollout isn't healthy in 3 minutes (and it rolls back)                  |
+| Production             | GitHub Environments                                                             | a reviewer hasn't approved                                                  |
 
 ## Run it yourself
 
